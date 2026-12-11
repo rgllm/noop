@@ -301,3 +301,13 @@ The workflow has no push trigger; a direct non-release commit to `main` needs an
 
 When in doubt, open an issue to coordinate first, and prefer the smallest change that's correct and
 covered by a test that runs without a strap.
+
+## Personal fork (rgllm/noop)
+
+This checkout is a personal fork; [`docs/PERSONAL_FORK.md`](docs/PERSONAL_FORK.md) is its maintenance guide.
+- Keep fork changes small and in fork-owned files (`.github/fork/`, `fork-*.yml`,
+  `Strand/System/TestFlightDistribution.swift`) so upstream releases merge cleanly.
+- Never change `BUNDLE_ID_PREFIX` (`com.rgllm`) or the App Group: the installed database is tied to them.
+- Upstream arrives only through `sync/upstream-<tag>` pull requests merged with a merge commit; never
+  force-push or rewrite `main`.
+- Build with `.github/fork/configure.sh` (add `testflight` to match the TestFlight build).

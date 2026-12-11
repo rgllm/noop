@@ -1,0 +1,179 @@
+# Personal fork: builds trusted main and publishes it to internal TestFlight (docs/PERSONAL_FORK.md).
+#
+# Runs when main changes, monthly so a build never reaches TestFlight's 90-day expiry, and on demand.
+# A dispatch may name an older commit of main to roll back to; it still gets a new build number.
+# Credentials live in the `testflight` environment, which only main can use, so pull request
+# branches (including upstream sync branches carrying upstream workflow changes) never see them.
+name: Fork TestFlight
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - '**/*.md'
+      - 'docs/**'
+      - 'android/**'
+      - 'marketing/**'
+      - '.github/ISSUE_TEMPLATE/**'
+  schedule:
+    - cron: '23 5 1 * *'   # maintenance build, 1st of every month
+    - cron: '41 6 * * 1'   # weekly expiry check
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Commit or tag on main to build (blank = main). Use an older one to roll back."
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fork-testflight
+  cancel-in-progress: false   # never cancel an upload mid-flight
+
+env:
+  BUNDLE_ID: com.rgllm.noop
+  TESTER_GROUP: Personal
+
+jobs:
+  expiry-check:
+    if: github.event.schedule == '41 6 * * 1'
+    runs-on: ubuntu-latest
+    environment: testflight
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: .github/fork
+      - name: Check the newest build has at least 30 days left
+        env:
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: |
+          export ASC_KEY_PATH="$RUNNER_TEMP/AuthKey.p8"
+          printf '%s\n' "$ASC_KEY_P8" > "$ASC_KEY_PATH"
+          ruby .github/fork/asc.rb expiry-check "$(ruby .github/fork/asc.rb app-id "$BUNDLE_ID")" 30
+
+  deploy:
+    if: github.event.schedule != '41 6 * * 1'
+    runs-on: xcode-27
+    environment: testflight
+    timeout-minutes: 150
+    permissions:
+      contents: write   # the testflight/<version>-<build> traceability tag
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Resolve the commit to release
+        id: src
+        env:
+          REF: ${{ inputs.ref }}
+        run: |
+          sha="$(git rev-parse --verify "${REF:-origin/main}^{commit}")" \
+            || { echo "::error::'$REF' is not a commit in this repository."; exit 1; }
+          git merge-base --is-ancestor "$sha" origin/main \
+            || { echo "::error::$sha is not on main. Only reviewed code from main is released."; exit 1; }
+          git checkout -q "$sha"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "version=$(sed -nE 's/^ *MARKETING_VERSION: "([^"]+)".*/\1/p' project.yml | head -1)" >> "$GITHUB_OUTPUT"
+          git log -1 --format='Releasing %H%n%s'
+
+      - name: Select Xcode 27.2
+        run: |
+          sudo xcode-select -s /Applications/Xcode_27.2.app/Contents/Developer
+          xcodebuild -version | grep -q '^Xcode 27\.2' || { echo "::error::Xcode 27.2 is not on this runner image."; exit 1; }
+
+      - name: App Store Connect key
+        env:
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: |
+          key="$RUNNER_TEMP/AuthKey.p8"
+          printf '%s\n' "$ASC_KEY_P8" > "$key" && chmod 600 "$key"
+          grep -q 'BEGIN PRIVATE KEY' "$key" \
+            || { echo "::error::Secret ASC_KEY_P8 is missing or not a .p8 key (environment 'testflight')."; exit 1; }
+          echo "ASC_KEY_PATH=$key" >> "$GITHUB_ENV"
+
+      - name: Prepare App Store Connect
+        id: asc
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: |
+          app="$(ruby .github/fork/asc.rb app-id "$BUNDLE_ID")"
+          ruby .github/fork/asc.rb ensure-group "$app" "$TESTER_GROUP" >/dev/null
+          build="$(ruby .github/fork/asc.rb next-build-number "$app")"
+          echo "app=$app" >> "$GITHUB_OUTPUT"
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+          echo "Next build: ${{ steps.src.outputs.version }} ($build)"
+
+      - name: Configure and generate the project
+        run: .github/fork/configure.sh testflight
+
+      # Unsigned archive: a fresh runner signing locally would mint a new development certificate on
+      # every run. The export below signs once, with Apple's cloud-managed distribution certificate,
+      # keeping the entitlements embed-entitlements.sh puts back into the unsigned bundles.
+      - name: Archive
+        run: |
+          xcodebuild archive -scheme NOOPiOS -configuration Release -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/NOOP.xcarchive" \
+            CODE_SIGNING_ALLOWED=NO CURRENT_PROJECT_VERSION=${{ steps.asc.outputs.build }}
+          .github/fork/embed-entitlements.sh "$RUNNER_TEMP/NOOP.xcarchive"
+
+      - name: Export and sign
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: |
+          xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/NOOP.xcarchive" \
+            -exportPath "$RUNNER_TEMP/export" -exportOptionsPlist .github/fork/ExportOptions.plist \
+            -allowProvisioningUpdates -authenticationKeyPath "$ASC_KEY_PATH" \
+            -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID"
+          ipa="$(ls "$RUNNER_TEMP"/export/*.ipa)"
+          echo "IPA=$ipa" >> "$GITHUB_ENV"
+
+      - name: Verify signing and entitlements
+        run: .github/fork/verify-ipa.sh "$IPA" "${{ steps.src.outputs.version }}" "${{ steps.asc.outputs.build }}"
+
+      - name: Upload
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: |
+          xcrun altool --upload-package "$IPA" --api-key "$ASC_KEY_ID" --api-issuer "$ASC_ISSUER_ID" \
+            --p8-file-path "$ASC_KEY_PATH"
+          echo "- Upload: accepted by App Store Connect" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Wait for processing
+        id: processed
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: |
+          id="$(ruby .github/fork/asc.rb wait-processed "${{ steps.asc.outputs.app }}" \
+            "${{ steps.src.outputs.version }}" "${{ steps.asc.outputs.build }}" | tail -1)"
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+          echo "- Processing: VALID (build id $id)" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Distribute to internal testers
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: |
+          ruby .github/fork/asc.rb finalize "${{ steps.processed.outputs.id }}" \
+            "$(git log -1 --format='%h %s')"$'\n'"${{ github.server_url }}/${{ github.repository }}/commit/${{ steps.src.outputs.sha }}"
+          ruby .github/fork/asc.rb wait-available "${{ steps.processed.outputs.id }}"
+          echo "- TestFlight: available to the '$TESTER_GROUP' internal group" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Tag the released commit
+        run: |
+          tag="testflight/${{ steps.src.outputs.version }}-${{ steps.asc.outputs.build }}"
+          git tag "$tag" "${{ steps.src.outputs.sha }}"
+          git push origin "refs/tags/$tag"
+          echo "- Released ${{ steps.src.outputs.sha }} as $tag" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Remove signing material
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/AuthKey.p8" "$RUNNER_TEMP/export" "$RUNNER_TEMP/NOOP.xcarchive"

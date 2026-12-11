@@ -1,0 +1,73 @@
+# Personal fork: the required check for every pull request into main (docs/PERSONAL_FORK.md).
+#
+# Builds the iOS app exactly as the TestFlight workflow archives it (the fork's bundle identifiers,
+# Release, NOOP_TESTFLIGHT), which upstream's app-build.yml does not. Upstream's own workflows still
+# run on their paths. `gate` is the one required status check: it always reports, and a skipped
+# build (documentation-only change) counts as a pass, so no pull request can wait on it forever.
+name: Fork CI
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fork-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      app: ${{ steps.diff.outputs.app }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: Check the fork scripts
+        run: |
+          bash -n .github/fork/*.sh
+          ruby -c .github/fork/asc.rb
+      - name: Does this change reach the app?
+        id: diff
+        run: |
+          base="${{ github.event.pull_request.base.sha }}"
+          if [ -z "$base" ]; then echo "app=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          changed="$(git diff --name-only "$base" HEAD)"
+          app="$(printf '%s\n' "$changed" | grep -vE '\.md$|^docs/|^android/|^marketing/|^\.github/ISSUE_TEMPLATE/' | head -1)"
+          echo "app=$([ -n "$app" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          printf 'Changed files:\n%s\n' "$changed" | head -50
+
+  ios:
+    needs: changes
+    if: needs.changes.outputs.app == 'true'
+    runs-on: xcode-27
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+      - name: Select Xcode 27.2
+        run: sudo xcode-select -s /Applications/Xcode_27.2.app/Contents/Developer
+      - name: Configure and generate the project
+        run: .github/fork/configure.sh testflight
+      - name: Build NOOPiOS (Release, fork identifiers)
+        run: |
+          xcodebuild build -scheme NOOPiOS -configuration Release -destination 'generic/platform=iOS' \
+            CODE_SIGNING_ALLOWED=NO
+          xcodebuild -scheme NOOPiOS -configuration Release -showBuildSettings \
+            | grep -E '^ +(PRODUCT_BUNDLE_IDENTIFIER|APP_GROUP_ID|MARKETING_VERSION|SWIFT_ACTIVE_COMPILATION_CONDITIONS) ='
+
+  gate:
+    needs: [changes, ios]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: All fork checks passed
+        run: |
+          echo "changes: ${{ needs.changes.result }}, ios: ${{ needs.ios.result }}"
+          case "${{ needs.changes.result }}/${{ needs.ios.result }}" in
+            success/success|success/skipped) ;;
+            *) echo "::error::A fork check failed or was cancelled; see the jobs above."; exit 1 ;;
+          esac
