@@ -16,7 +16,7 @@ ryanbr/noop release vX.Y.Z
   └─ Fork upstream sync (daily, GitHub Actions)
        merges the release into sync/upstream-vX.Y.Z, opens a PR (or a conflict issue)
          └─ PR checks: Fork CI / gate (required) + upstream's own workflows
-              └─ owner merges (merge commit)
+              └─ auto-merge once the gate passes (or you merge), merge commit
                    └─ Fork TestFlight (push to main / monthly / manual)
                         archive → sign (cloud-managed Apple Distribution) → verify → upload
                         → processed → internal group "Personal" → tag testflight/<version>-<build>
@@ -109,7 +109,8 @@ Manual deploy: Actions → **Fork TestFlight** → Run workflow (leave *ref* bla
 | Environment `upstream-sync` (branch `main` only) | `SYNC_TOKEN`: fine-grained PAT, only `rgllm/noop`; Contents, Pull requests, Issues, Workflows read/write; no expiry |
 | Repository secrets | none |
 | Ruleset on `main` | PR required (no approvals: sole maintainer), required check **Fork CI / gate**, no force push, no deletion |
-| Merge methods | merge commit only (ancestry records each integration) |
+| Merge methods | merge commit only (ancestry records each integration); auto-merge allowed |
+| Variable `SYNC_AUTO_MERGE` | `true`: sync PRs merge and deploy by themselves once **Fork CI / gate** passes. Set `false` to review each release first |
 | Disabled upstream workflows | Release build (fork), Testing build (fork), Prune stale branches (head branches auto-delete instead) |
 
 Credentials sit in branch-restricted environments because sync branches carry upstream's workflow
@@ -131,7 +132,12 @@ opens do not trigger the checks a merge requires.
   dependencies, BLE, HealthKit, CI, new networking), files this fork also changed, and upstream's
   notes. It states that no security review was performed: that review is yours.
 
-**Merge with a merge commit**, after the checks pass. Merging deploys to TestFlight.
+With `SYNC_AUTO_MERGE=true` (the current setting) the PR gets GitHub auto-merge: once **Fork CI / gate**
+passes it merges with a merge commit and the TestFlight workflow publishes it, with no action from you.
+Upstream's other workflows still run on the PR but do not block it. Unreviewed upstream code then reaches
+your phone, which is the trade-off; GitHub still emails you about each PR, so you can read it, close it, or
+disable auto-merge on it before the gate finishes. To review every release instead:
+`gh variable set SYNC_AUTO_MERGE -R rgllm/noop -b false` and merge each PR yourself (merge commit).
 
 ### Conflicts
 
