@@ -128,10 +128,19 @@ else
 fi
 close_conflict_issue
 
+# Opt-in (repository variable SYNC_AUTO_MERGE=true): GitHub merges the pull request with a merge commit
+# once the required checks pass, which deploys it to TestFlight. Conflicts still stop for a human.
+enable_auto_merge() {
+  [ "${SYNC_AUTO_MERGE:-false}" = true ] || return 0
+  gh pr merge "$1" --repo "$repo" --auto --merge
+  say "Auto-merge enabled for $1: it merges and deploys once the required checks pass."
+}
+
 # 5. One pull request per release. A closed one is respected, not reopened.
 existing_pr="$(gh pr list --repo "$repo" --head "$branch" --state all --json number,state --jq '.[0] | select(. != null) | "\(.number) \(.state)"')"
 if [ -n "$existing_pr" ]; then
   say "Pull request #${existing_pr% *} for $tag already exists (${existing_pr#* }). Not creating another."
+  [ "${existing_pr#* }" != OPEN ] || enable_auto_merge "${existing_pr% *}"
   exit 0
 fi
 
@@ -158,7 +167,7 @@ body="$(mktemp)"
   echo
   echo "## Review before merging"
   echo
-  echo "This description is generated from Git history and the upstream release notes. **No security review has been performed.** Check the areas below, then merge with a merge commit (ancestry records the integration). Merging deploys to TestFlight."
+  echo "This description is generated from Git history and the upstream release notes. **No security review has been performed.** Check the areas below. It is merged with a merge commit (ancestry records the integration): by you, or by auto-merge when SYNC_AUTO_MERGE is on. Merging deploys to TestFlight."
   echo
   section "Database and storage (migrations, backups)" '^Packages/WhoopStore/|Migration|Backup|/data/.*(Dao|Database)'
   section "Entitlements, permissions, capabilities, identifiers" '^project\.yml$|\.entitlements$|Info\.plist$|AndroidManifest\.xml$|^Config/'
@@ -183,5 +192,6 @@ body="$(mktemp)"
   jq -r '.body // "(none)"' <<<"$release" | head -c 30000
 } > "$body"
 
-gh pr create --repo "$repo" --base main --head "$branch" --title "chore(sync): merge upstream $tag" --body-file "$body"
-say "Opened the pull request for $tag."
+pr_url="$(gh pr create --repo "$repo" --base main --head "$branch" --title "chore(sync): merge upstream $tag" --body-file "$body")"
+say "Opened $pr_url for $tag."
+enable_auto_merge "$pr_url"
