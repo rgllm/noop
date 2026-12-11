@@ -1,0 +1,64 @@
+# Personal fork: once a day, turn a new stable upstream release into one reviewable pull request
+# (docs/PERSONAL_FORK.md). The logic lives in .github/fork/sync-upstream.sh.
+#
+# Writes use SYNC_TOKEN, a fine-grained token limited to this repository, held in the main-only
+# `upstream-sync` environment. GITHUB_TOKEN cannot do this job: it may not push upstream's
+# .github/workflows changes, and pull requests it opens do not trigger the checks merging requires.
+name: Fork upstream sync
+
+on:
+  schedule:
+    - cron: '17 7 * * *'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Upstream stable release tag to integrate (blank = latest)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fork-upstream-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    environment: upstream-sync
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: write   # keep the scheduled workflows enabled (below)
+    steps:
+      - name: Check the sync token
+        env:
+          SYNC_TOKEN: ${{ secrets.SYNC_TOKEN }}
+        run: |
+          [ -n "$SYNC_TOKEN" ] || { echo "::error::Secret SYNC_TOKEN is missing from the 'upstream-sync' environment. See docs/PERSONAL_FORK.md."; exit 1; }
+
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.SYNC_TOKEN }}
+
+      - name: Sync
+        env:
+          GH_TOKEN: ${{ secrets.SYNC_TOKEN }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          .github/fork/sync-upstream.sh "$TAG"
+
+      # GitHub disables scheduled workflows after 60 days without repository activity, which a quiet
+      # upstream would otherwise cause. Re-enabling through the API counts as activity.
+      - name: Keep scheduled workflows enabled
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for wf in fork-upstream-sync.yml fork-testflight.yml; do
+            gh api -X PUT "repos/${{ github.repository }}/actions/workflows/$wf/enable"
+          done
