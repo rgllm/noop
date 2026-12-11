@@ -34,7 +34,7 @@ deliberately generates `Strand.xcodeproj` with XcodeGen instead of committing it
 | iOS app / widgets | `com.rgllm.noop` / `com.rgllm.noop.widgets` |
 | Watch app / complications | `com.rgllm.noop.watch` / `com.rgllm.noop.watch.complications` |
 | App Group | `group.com.rgllm.noop.staging` (upstream's naming, derived from the prefix) |
-| App Store Connect app | "NOOP Personal", SKU `com.rgllm.noop`; home-screen name stays NOOP |
+| App Store Connect app | "NOOP rgllm", SKU `com.rgllm.noop`; home-screen name stays NOOP |
 
 **Never change the prefix or the App Group after installing.** The database lives in the app's own
 container; a different bundle id is a different, empty app.
@@ -70,7 +70,7 @@ upstream CI runs them on Linux, where they pass.
 
 One-time setup (done):
 
-- App record "NOOP Personal" for `com.rgllm.noop` (Apple does not allow creating apps through the API).
+- App record "NOOP rgllm" for `com.rgllm.noop` (Apple does not allow creating apps through the API).
 - App Store Connect API key "NOOP CI", **Admin** role: cloud-managed distribution signing requires it.
 - Internal group **Personal** with automatic distribution, created by the workflow if missing. Add
   testers in App Store Connect → TestFlight → Personal. Builds are internal-only
