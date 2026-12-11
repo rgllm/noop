@@ -143,6 +143,10 @@ def ensure_group(app, name)
   unless group.dig("attributes", "hasAccessToAllBuilds")
     fail!("Internal group '#{name}' does not receive builds automatically. Enable automatic distribution in TestFlight.")
   end
+  # With no testers a build stays READY_FOR_BETA_TESTING and never reaches anyone.
+  if request(:get, "/v1/betaGroups/#{group['id']}/betaTesters?limit=1").fetch("data").empty?
+    fail!("Internal group '#{name}' has no testers. Add yourself in App Store Connect → TestFlight → #{name}.")
+  end
   puts group["id"]
 end
 

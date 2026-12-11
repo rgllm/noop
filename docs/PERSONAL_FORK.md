@@ -72,7 +72,7 @@ One-time setup (done):
 
 - App record "NOOP rgllm" for `com.rgllm.noop` (Apple does not allow creating apps through the API).
 - App Store Connect API key "NOOP CI", **Admin** role: cloud-managed distribution signing requires it.
-- Internal group **Personal** with automatic distribution, created by the workflow if missing. Add
+- Internal group **Personal** with automatic distribution and you as its tester (the deploy fails early if it has none). Add more
   testers in App Store Connect → TestFlight → Personal. Builds are internal-only
   (`testFlightInternalTestingOnly`); nothing is submitted for review or external testing.
 - Export compliance: declared exempt on every build (`usesNonExemptEncryption = false`). The app's
